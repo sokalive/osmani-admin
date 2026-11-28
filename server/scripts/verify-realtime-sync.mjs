@@ -76,9 +76,9 @@ async function main() {
   console.log('SSE VPS:', JSON.stringify(vpsSse, null, 2))
 
   const uc20Render = await probeUpdateCheck(RENDER_API, 20, { expectSoft: true })
-  const uc24Render = await probeUpdateCheck(RENDER_API, 24, { expectSoft: false })
+  const uc24Render = await probeUpdateCheck(RENDER_API, 24, { expectSoft: true })
   const uc20Vps = await probeUpdateCheck(VPS_API, 20, { expectSoft: true })
-  const uc24Vps = await probeUpdateCheck(VPS_API, 24, { expectSoft: false })
+  const uc24Vps = await probeUpdateCheck(VPS_API, 24, { expectSoft: true })
   console.log('\nupdate-check v20 Render:', JSON.stringify(uc20Render, null, 2))
   console.log('\nupdate-check v24 Render:', JSON.stringify(uc24Render, null, 2))
   console.log('\nupdate-check v20 VPS:', JSON.stringify(uc20Vps, null, 2))

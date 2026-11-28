@@ -471,7 +471,11 @@ function AppUpdatePage() {
 
             <section className={cardClass()}>
               <h2 className="mb-1 text-lg font-bold text-white">Update Source</h2>
-              <p className="mb-5 text-sm text-slate-500">Where users download the update from</p>
+              <p className="mb-5 text-sm text-slate-500">
+                {draft.source === 'play'
+                  ? 'Play Store mode is offered to every version code. The update button opens the Play Store URL. No APK upload is required.'
+                  : 'Where users download the update from. In-app APK updates stay limited to versions below 24.'}
+              </p>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <button
                   type="button"
@@ -754,6 +758,10 @@ function AppUpdatePage() {
               <p className="mb-4 text-sm text-slate-500">Summary of current draft settings</p>
               <PreviewRow label="Mode" value={previewMode} />
               <PreviewRow label="Source" value={previewSource} />
+              <PreviewRow
+                label="Audience"
+                value={draft.source === 'play' ? 'All versions' : 'Below version 24'}
+              />
               <PreviewRow label="Auto Download" value={previewAuto} />
               <PreviewRow label="Version" value={previewVersion} />
             </section>

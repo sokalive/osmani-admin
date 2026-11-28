@@ -128,7 +128,15 @@ async function liveWhenAutoOn() {
   const v24live = await fetch(`${VPS}/api/update-check?version_code=24`, { cache: 'no-store' }).then((r) =>
     r.json(),
   )
-  assert('live v24 NONE', v24live.decision === 'NONE', v24live.decision)
+  if (String(v24live.source) === 'play') {
+    assert(
+      'live v24 play store not version-gated',
+      v24live.update_target_reason !== 'version_24_plus' && v24live.decision !== 'NONE',
+      JSON.stringify({ decision: v24live.decision, reason: v24live.update_target_reason }),
+    )
+  } else {
+    assert('live v24 NONE', v24live.decision === 'NONE', v24live.decision)
+  }
 }
 
 await liveWhenAutoOn().catch((e) => assert('live VPS probe', false, e.message))

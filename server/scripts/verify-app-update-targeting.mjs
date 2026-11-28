@@ -1,5 +1,6 @@
 /**
- * Verify update-check: v15–v23 => SOFT/FORCE when enabled; v24+ => NONE.
+ * Verify update-check: APK source keeps v24+ on NONE.
+ * Play Store source offers the admin decision to every reported version.
  */
 import {
   APP_UPDATE_NEVER_MIN,
@@ -36,7 +37,7 @@ function pass(msg) {
   console.log('OK', msg)
 }
 
-const baseSoft = { decision: 'SOFT', version_code: 24 }
+const baseSoft = { decision: 'SOFT', source: 'apk', version_code: 24 }
 
 for (const c of [
   { v: 15, want: 'SOFT' },
@@ -48,9 +49,29 @@ for (const c of [
 ]) {
   const got = applyAppUpdateClientDecision(baseSoft, c.v)
   if (got.decision !== c.want) {
-    fail(`simulated v${c.v}: decision=${got.decision}, want ${c.want}`)
+    fail(`simulated apk v${c.v}: decision=${got.decision}, want ${c.want}`)
   } else {
-    pass(`simulated v${c.v} => ${got.decision} (${got.update_target_reason})`)
+    pass(`simulated apk v${c.v} => ${got.decision} (${got.update_target_reason})`)
+  }
+}
+
+const playSoft = {
+  decision: 'SOFT',
+  source: 'play',
+  version_code: 24,
+  playstore_url: 'https://play.google.com/store/apps/details?id=com.osmanitv.app',
+  apk_url: 'https://example.com/osmani-v24.apk',
+}
+for (const v of [14, 15, 23, 24, 30]) {
+  const got = applyAppUpdateClientDecision(playSoft, v)
+  if (got.decision !== 'SOFT' || got.update_target_reason !== 'play_store_all_versions') {
+    fail(`simulated play v${v}: decision=${got.decision} reason=${got.update_target_reason}`)
+  } else if (got.apk_url) {
+    fail(`simulated play v${v}: apk_url still set`)
+  } else if (Number(got.latest_version_code) <= v) {
+    fail(`simulated play v${v}: latest_version_code=${got.latest_version_code}`)
+  } else {
+    pass(`simulated play v${v} => SOFT latest ${got.latest_version_code}`)
   }
 }
 
@@ -105,8 +126,11 @@ for (const host of HOSTS) {
       return null
     })
     if (!data) continue
-    const wantNone = v >= APP_UPDATE_NEVER_MIN
-    if (wantNone && data.decision !== 'NONE') {
+    const playSource = String(data.source || '') === 'play'
+    const wantNone = !playSource && v >= APP_UPDATE_NEVER_MIN
+    if (playSource && data.update_target_reason === 'version_24_plus') {
+      fail(`${host.label} v${v}: Play Store source still excluded (${data.update_target_reason})`)
+    } else if (wantNone && data.decision !== 'NONE') {
       fail(`${host.label} v${v}: decision=${data.decision}, want NONE`)
     } else if (!wantNone && data.decision === 'NONE' && data.update_target_reason === 'vps_ota_migration_cohort') {
       fail(`${host.label} v${v}: still blocked by vps_ota_migration_cohort`)

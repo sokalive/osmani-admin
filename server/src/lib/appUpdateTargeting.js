@@ -1,6 +1,14 @@
 /**
- * App update popup targeting — users below catalog versionCode 24 get admin SOFT/FORCE.
- * v24+: never prompted (installed stable cohort).
+ * App update popup targeting.
+ *
+ * In-app APK updates stay version-gated: only clients below APP_UPDATE_NEVER_MIN
+ * (version 24) receive the admin SOFT/FORCE decision. Version 24 and newer stay on
+ * the installed build.
+ *
+ * Play Store source is a promotion, not a version rollout. Every reported
+ * version code receives the admin decision. The saved version code does not
+ * include or exclude anyone. The download URL sent to the app is the Play Store
+ * listing, so the update action cannot sideload an Osmani TV One APK.
  */
 
 export function parseVersionCode(value) {
@@ -83,6 +91,24 @@ export function enrichAppUpdateClientFields(data) {
   }
 }
 
+export function isPlayStoreUpdateSource(data) {
+  return String(data?.source ?? '').trim().toLowerCase() === 'play'
+}
+
+/**
+ * Catalog version is kept for normal APK releases. Play Store clients compare
+ * installed < latest, so the offered code must sit above the caller or an
+ * equal or newer install is treated as already updated.
+ * @param {unknown} catalogVersionCode
+ * @param {unknown} clientVersionCode
+ */
+export function playStoreOfferVersionCode(catalogVersionCode, clientVersionCode) {
+  const catalog = parseVersionCode(catalogVersionCode)
+  const client = parseVersionCode(clientVersionCode)
+  if (client <= 0) return catalog
+  return Math.max(catalog, client + 1)
+}
+
 /**
  * @param {Record<string, unknown>} data — output of toPublicConfig()
  * @param {unknown} clientVersionInput
@@ -102,6 +128,29 @@ export function applyAppUpdateClientDecision(data, clientVersionInput) {
       update_target_reason: 'unknown_client_version',
     })
   }
+
+  if (isPlayStoreUpdateSource(out)) {
+    const catalog = parseVersionCode(out.version_code ?? out.versionCode)
+    const offered = playStoreOfferVersionCode(catalog, client)
+    const storeUrl = String(out.playstore_url ?? out.playstoreUrl ?? '').trim()
+    const decision = String(out.decision ?? 'NONE').toUpperCase()
+    const promoted = {
+      ...out,
+      latest_version_code: offered,
+      latestVersionCode: offered,
+      update_target_reason: 'play_store_all_versions',
+    }
+    if ((decision === 'SOFT' || decision === 'FORCE') && storeUrl) {
+      promoted.apk_url = ''
+      promoted.apkUrl = ''
+      promoted.apk_sha256 = ''
+      promoted.sha256 = ''
+      promoted.auto_download = false
+      promoted.autoDownload = false
+    }
+    return enrichAppUpdateClientFields(promoted)
+  }
+
   if (client >= APP_UPDATE_NEVER_MIN) {
     return enrichAppUpdateClientFields({
       ...out,

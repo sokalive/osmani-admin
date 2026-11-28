@@ -217,6 +217,11 @@ export function appUpdateToOtaPayload(data, configVersion = 0) {
     update_title: text(d.update_title ?? d.updateTitle, 256),
     update_message: text(d.update_message ?? d.updateMessage, 4000),
     version_code: parseVersionCode(d.version_code ?? d.versionCode),
+    ...(d.latest_version_code != null || d.latestVersionCode != null
+      ? {
+          latest_version_code: parseVersionCode(d.latest_version_code ?? d.latestVersionCode),
+        }
+      : {}),
     version_name: text(d.version_name ?? d.versionName, 64),
     package_name: text(d.package_name ?? d.packageName, 256),
     ...(d.update_target_reason
@@ -799,6 +804,7 @@ function updateCheckJsonFromOta(ota) {
     update_title: o.update_title,
     update_message: o.update_message,
     version_code: o.version_code,
+    ...(o.latest_version_code != null ? { latest_version_code: o.latest_version_code } : {}),
     version_name: o.version_name,
     package_name: o.package_name,
     ...(o.update_target_reason ? { update_target_reason: o.update_target_reason } : {}),

@@ -1,5 +1,7 @@
 /**
- * Verify App Update Control on VPS + Render: v15–v23 popup when enabled; v24+ never.
+ * Verify App Update Control on VPS + Render.
+ * Play Store source: v15–v24 receive the admin decision.
+ * In-app APK source: v24+ stays NONE (covered by the local simulation below).
  *
  * Usage:
  *   node scripts/verify-app-update-v24.mjs
@@ -17,14 +19,15 @@ const HOSTS = [
   { label: 'Render', base: RENDER_API },
 ]
 
+const PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.osmanitv.app'
+
 const expectedCatalog = {
-  version_code: 24,
-  version_name: '1.8.2',
-  package_name: 'com.burudanitv.app',
   source: 'play',
+  playstore_url: PLAY_STORE_URL,
 }
 
-function expectedDecisionForClient(v) {
+function expectedDecisionForClient(v, source = 'play') {
+  if (String(source) === 'play') return 'SOFT'
   if (v >= 24) return 'NONE'
   return 'SOFT'
 }
@@ -129,7 +132,7 @@ for (const host of HOSTS) {
       return null
     })
     if (!live) continue
-    const want = expectedDecisionForClient(v)
+    const want = expectedDecisionForClient(v, live.source)
     matrixByHost[host.label][`v${v}`] = live.decision
     if (live.decision !== want) {
       fail(`${host.label} v${v}: got ${live.decision}, want ${want}`)
@@ -166,6 +169,24 @@ for (const host of HOSTS) {
     pass(`${host.label} POST v23 => SOFT`)
   }
 
+  const post24 = await fetchJson(host.base, '/api/update-check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version_code: 24, versionCode: 24 }),
+  }).catch((e) => {
+    fail(`${host.label} POST v24: ${e.message}`)
+    return null
+  })
+  if (post24 && post24.decision !== 'SOFT') {
+    fail(`${host.label} POST v24 decision=${post24.decision}, want SOFT`)
+  } else if (post24 && post24.playstore_url !== PLAY_STORE_URL) {
+    fail(`${host.label} POST v24 playstore_url=${post24.playstore_url}`)
+  } else if (post24 && post24.apk_url) {
+    fail(`${host.label} POST v24 still offers an APK: ${post24.apk_url}`)
+  } else if (post24) {
+    pass(`${host.label} POST v24 => SOFT ${post24.playstore_url}`)
+  }
+
   const sse = await probeSseAppUpdate(host.base)
   if (sse.ok) pass(`${host.label} SSE: ${sse.detail}`)
   else fail(`${host.label} SSE: ${sse.detail}`)
@@ -179,11 +200,11 @@ for (const host of HOSTS) {
   console.log(cells.join('\t'))
 }
 
-const basePayload = { decision: 'SOFT' }
+const basePayload = { decision: 'SOFT', source: 'apk' }
 for (const c of [
-  { client: 15, want: 'SOFT', reason: 'play_store_below_v24' },
-  { client: 20, want: 'SOFT', reason: 'play_store_below_v24' },
-  { client: 23, want: 'SOFT', reason: 'play_store_below_v24' },
+  { client: 15, want: 'SOFT', reason: 'below_catalog_version' },
+  { client: 20, want: 'SOFT', reason: 'below_catalog_version' },
+  { client: 23, want: 'SOFT', reason: 'below_catalog_version' },
   { client: 24, want: 'NONE', reason: 'version_24_plus' },
 ]) {
   const got = applyAppUpdateClientDecision(basePayload, c.client)
