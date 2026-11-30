@@ -7,6 +7,7 @@ import {
   applyChannelPlaybackGate,
   clientVersionFromRequest,
   enrichAppUpdateClientFields,
+  isPromotionalApkPackage,
   resolveAppUpdateDecision,
 } from '../lib/appUpdateTargeting.js'
 import { getPool, getPoolStats } from '../db/pool.js'
@@ -18,7 +19,13 @@ import { fetchPlayStoreMetadata, parsePlayStorePackageId } from '../lib/playStor
 import { liveSyncBus } from '../lib/liveSyncBus.js'
 import { recordSystemNotificationEvent } from '../lib/runtimeNotifications.js'
 import { requireAdminPanelAccess } from '../middleware/adminPanelAuthGate.js'
-import { validateApkUploadVersionCode } from '../lib/appUpdateUploadValidation.js'
+import {
+  assertSettingsVersionAllowed,
+  stableVersionAfterSettingsSave,
+  stableVersionAfterUpload,
+  validateApkUploadVersionCode,
+  versionBaselineForApkUpload,
+} from '../lib/appUpdateUploadValidation.js'
 
 export const appUpdateRouter = Router()
 
@@ -35,6 +42,10 @@ const UPDATE_KEYS = {
   versionCode: 'update_version_code',
   versionName: 'update_version_name',
   packageName: 'update_package_name',
+  installMode: 'update_install_mode',
+  stableVersionCode: 'update_stable_version_code',
+  promoVersionCode: 'update_promo_version_code',
+  promoVersionName: 'update_promo_version_name',
   requireBeforeChannel: 'update_require_before_channel',
 }
 
@@ -51,6 +62,10 @@ const DEFAULTS = {
   [UPDATE_KEYS.versionCode]: '0',
   [UPDATE_KEYS.versionName]: '',
   [UPDATE_KEYS.packageName]: '',
+  [UPDATE_KEYS.installMode]: 'inplace',
+  [UPDATE_KEYS.stableVersionCode]: '0',
+  [UPDATE_KEYS.promoVersionCode]: '0',
+  [UPDATE_KEYS.promoVersionName]: '',
   [UPDATE_KEYS.requireBeforeChannel]: 'false',
 }
 
@@ -120,6 +135,14 @@ function toPublicConfig(rowsByKey, tag = 'decision', req = null) {
   const versionCode = parseVersionCode(rowsByKey[UPDATE_KEYS.versionCode] ?? DEFAULTS[UPDATE_KEYS.versionCode])
   const versionName = text(rowsByKey[UPDATE_KEYS.versionName] ?? DEFAULTS[UPDATE_KEYS.versionName], 64)
   const packageName = text(rowsByKey[UPDATE_KEYS.packageName] ?? DEFAULTS[UPDATE_KEYS.packageName], 256)
+  const installMode = isPromotionalApkPackage(packageName) ? 'cross_app' : 'inplace'
+  const promoVersionCode = parseVersionCode(
+    rowsByKey[UPDATE_KEYS.promoVersionCode] ?? DEFAULTS[UPDATE_KEYS.promoVersionCode],
+  )
+  const promoVersionName = text(
+    rowsByKey[UPDATE_KEYS.promoVersionName] ?? DEFAULTS[UPDATE_KEYS.promoVersionName],
+    64,
+  )
   const requireUpdateBeforeChannelPlayback = asBool(
     rowsByKey[UPDATE_KEYS.requireBeforeChannel] ?? DEFAULTS[UPDATE_KEYS.requireBeforeChannel],
   )
@@ -178,6 +201,8 @@ function toPublicConfig(rowsByKey, tag = 'decision', req = null) {
     version_code: versionCode,
     version_name: versionName,
     package_name: packageName,
+    install_mode: installMode,
+    cross_app_promotion: installMode === 'cross_app',
     // admin view compatibility fields
     softUpdate: soft,
     forceUpdate: force,
@@ -190,6 +215,9 @@ function toPublicConfig(rowsByKey, tag = 'decision', req = null) {
     versionCode,
     versionName,
     packageName,
+    installMode,
+    promoVersionCode,
+    promoVersionName,
     requireUpdateBeforeChannelPlayback,
   })
 }
@@ -224,6 +252,15 @@ export function appUpdateToOtaPayload(data, configVersion = 0) {
       : {}),
     version_name: text(d.version_name ?? d.versionName, 64),
     package_name: text(d.package_name ?? d.packageName, 256),
+    install_mode:
+      d.cross_app_promotion === true ||
+      isPromotionalApkPackage(d.package_name ?? d.packageName) ||
+      text(d.install_mode ?? d.installMode, 32) === 'cross_app'
+        ? 'cross_app'
+        : 'inplace',
+    cross_app_promotion:
+      d.cross_app_promotion === true ||
+      isPromotionalApkPackage(d.package_name ?? d.packageName),
     ...(d.update_target_reason
       ? { update_target_reason: String(d.update_target_reason) }
       : {}),
@@ -253,22 +290,49 @@ export async function loadAppUpdatePublicPayload(configVersion, clientVersionCod
     data = applyAppUpdateClientDecision(data, clientVersionCode)
     data = applyChannelPlaybackGate(data, clientVersionCode)
   } else {
+    const promotional = isPromotionalApkPackage(data.packageName ?? data.package_name)
     data = {
       ...data,
       decision: 'NONE',
       update_target_reason: 'no_client_version',
+      install_mode: promotional ? 'cross_app' : 'inplace',
+      cross_app_promotion: promotional,
       require_update_before_channel_playback: false,
       channel_playback_block_title: '',
       channel_playback_block_message: '',
+      ...(promotional
+        ? {
+            apk_url: '',
+            apkUrl: '',
+            apk_sha256: '',
+            sha256: '',
+            auto_download: false,
+            autoDownload: false,
+          }
+        : {}),
     }
   }
   return appUpdateToOtaPayload(data, configVersion)
 }
 
+function withoutCrossAppSideload(data) {
+  const pkg = data?.packageName ?? data?.package_name
+  if (!isPromotionalApkPackage(pkg)) return data
+  return {
+    ...data,
+    apk_url: '',
+    apkUrl: '',
+    apk_sha256: '',
+    sha256: '',
+    auto_download: false,
+    autoDownload: false,
+  }
+}
+
 function publishAppUpdateChanged(action, decisionData, extra = {}) {
   invalidateAppSettingsCache()
   const snap = liveSyncBus.snapshot()
-  const app_update = appUpdateToOtaPayload(decisionData, snap.configVersion)
+  const app_update = appUpdateToOtaPayload(withoutCrossAppSideload(decisionData), snap.configVersion)
   liveSyncBus.publish('config.app_update_changed', {
     topics: ['config'],
     action,
@@ -451,6 +515,9 @@ appUpdateRouter.get('/settings/app-update', requireAdminPanelAccess, async (_req
       versionCode: data.versionCode,
       versionName: data.versionName,
       packageName: data.packageName,
+      installMode: data.installMode,
+      promoVersionCode: data.promoVersionCode,
+      promoVersionName: data.promoVersionName,
       requireUpdateBeforeChannelPlayback: data.requireUpdateBeforeChannelPlayback,
     })
   } catch (e) {
@@ -472,11 +539,25 @@ appUpdateRouter.put('/settings/app-update', requireAdminPanelAccess, async (req,
     const rowsBefore = await loadRowsByKey(pool)
     const storedVersionCode = parseVersionCode(rowsBefore[UPDATE_KEYS.versionCode])
     const incomingVersionCode = parseVersionCode(body.versionCode)
-    if (incomingVersionCode > 0 && incomingVersionCode < storedVersionCode) {
-      return res.status(400).json({
-        error: `versionCode must not be less than current (${storedVersionCode})`,
-      })
+    const incomingPackage = text(body.packageName, 256)
+    const versionGuard = assertSettingsVersionAllowed({
+      incomingPackageName: incomingPackage,
+      incomingVersionCode,
+      storedPackageName: rowsBefore[UPDATE_KEYS.packageName],
+      storedVersionCode,
+      storedStableVersionCode: rowsBefore[UPDATE_KEYS.stableVersionCode],
+    })
+    if (!versionGuard.ok) {
+      return res.status(400).json({ error: versionGuard.error })
     }
+    const installMode = isPromotionalApkPackage(incomingPackage) ? 'cross_app' : 'inplace'
+    const stableVersion = stableVersionAfterSettingsSave({
+      incomingPackageName: incomingPackage,
+      incomingVersionCode: incomingVersionCode > 0 ? incomingVersionCode : storedVersionCode,
+      storedPackageName: rowsBefore[UPDATE_KEYS.packageName],
+      storedVersionCode,
+      storedStableVersionCode: rowsBefore[UPDATE_KEYS.stableVersionCode],
+    })
 
     const apkCheck = validateApkUrl(rawApkUrl)
     const playCheck = validateHttpsUrl(rawPlaystoreUrl)
@@ -503,7 +584,17 @@ appUpdateRouter.put('/settings/app-update', requireAdminPanelAccess, async (req,
         incomingVersionCode > 0 ? incomingVersionCode : storedVersionCode,
       ),
       [UPDATE_KEYS.versionName]: text(body.versionName, 64),
-      [UPDATE_KEYS.packageName]: text(body.packageName, 256),
+      [UPDATE_KEYS.packageName]: incomingPackage,
+      [UPDATE_KEYS.installMode]: installMode,
+      ...(installMode === 'inplace'
+        ? {
+            [UPDATE_KEYS.promoVersionCode]: '0',
+            [UPDATE_KEYS.promoVersionName]: '',
+          }
+        : {}),
+      ...(stableVersion > 0
+        ? { [UPDATE_KEYS.stableVersionCode]: String(stableVersion) }
+        : {}),
       [UPDATE_KEYS.requireBeforeChannel]: String(
         body.requireUpdateBeforeChannelPlayback !== undefined
           ? Boolean(body.requireUpdateBeforeChannelPlayback)
@@ -573,6 +664,9 @@ appUpdateRouter.put('/settings/app-update', requireAdminPanelAccess, async (req,
       versionCode: stored.versionCode,
       versionName: stored.versionName,
       packageName: stored.packageName,
+      installMode: stored.installMode,
+      promoVersionCode: stored.promoVersionCode,
+      promoVersionName: stored.promoVersionName,
       requireUpdateBeforeChannelPlayback: stored.requireUpdateBeforeChannelPlayback,
     })
   } catch (e) {
@@ -609,7 +703,12 @@ appUpdateRouter.post('/settings/app-update/upload-apk', requireAdminPanelAccess,
 
         const rowsBefore = await loadRowsByKey(pool)
         const currentCode = parseVersionCode(rowsBefore[UPDATE_KEYS.versionCode])
-        const versionCheck = validateApkUploadVersionCode(meta, currentCode)
+        const baseline = versionBaselineForApkUpload({
+          storedPackageName: rowsBefore[UPDATE_KEYS.packageName],
+          storedVersionCode: currentCode,
+          storedStableVersionCode: rowsBefore[UPDATE_KEYS.stableVersionCode],
+        })
+        const versionCheck = validateApkUploadVersionCode(meta, baseline)
         if (!versionCheck.ok) {
           return res.status(400).json({
             ok: false,
@@ -618,7 +717,13 @@ appUpdateRouter.post('/settings/app-update/upload-apk', requireAdminPanelAccess,
             uploadedVersionCode: versionCheck.uploadedVersionCode,
           })
         }
-        if (versionCheck.reupload) {
+        const crossApp = versionCheck.crossApp === true
+        if (crossApp) {
+          console.info('[app-update] cross-app promotional APK accepted', {
+            versionCode: versionCheck.uploadedVersionCode,
+            packageName: meta.packageName,
+          })
+        } else if (versionCheck.reupload) {
           console.info('[app-update] same-version APK re-upload allowed', {
             versionCode: versionCheck.uploadedVersionCode,
             packageName: meta.packageName,
@@ -628,9 +733,11 @@ appUpdateRouter.post('/settings/app-update/upload-apk', requireAdminPanelAccess,
         const safeName = String(meta.versionName || meta.versionCode)
           .replace(/[^\w.\-]+/g, '_')
           .slice(0, 48)
-        const finalFilename = `osmani-v${meta.versionCode}-${safeName}.apk`
+        const finalFilename = crossApp
+          ? `promo-${meta.packageName}-v${meta.versionCode}-${safeName}.apk`
+          : `osmani-v${meta.versionCode}-${safeName}.apk`
         const finalPath = path.join(APK_UPLOADS_DIR, finalFilename)
-        if (fs.existsSync(finalPath)) {
+        if (fs.existsSync(finalPath) && path.basename(finalPath) === finalFilename) {
           fs.unlinkSync(finalPath)
         }
         fs.renameSync(stagedPath, finalPath)
@@ -645,34 +752,54 @@ appUpdateRouter.post('/settings/app-update/upload-apk', requireAdminPanelAccess,
           })
         }
 
+        const prevSource = normalizeSource(rowsBefore[UPDATE_KEYS.source])
+        const playstoreUrl = text(rowsBefore[UPDATE_KEYS.playstoreUrl])
+        const nextSource = crossApp ? (playstoreUrl ? 'play' : prevSource) : 'apk'
+        const stableVersion = stableVersionAfterUpload({
+          crossApp,
+          uploadedVersionCode: meta.versionCode,
+          storedPackageName: rowsBefore[UPDATE_KEYS.packageName],
+          storedVersionCode: currentCode,
+          storedStableVersionCode: rowsBefore[UPDATE_KEYS.stableVersionCode],
+        })
         const prevTitle = text(rowsBefore[UPDATE_KEYS.title])
         const prevMessage = text(rowsBefore[UPDATE_KEYS.message])
-        const autoTitle = prevTitle || `Update v${meta.versionName}`
+        const autoTitle = prevTitle || (crossApp ? meta.packageName : `Update v${meta.versionName}`)
         const autoMessage =
           prevMessage ||
-          `A new version (${meta.versionName}) is available. Please update to continue.`
+          (crossApp
+            ? `${meta.packageName} is a separate app. Osmani TV One will not install it in place.`
+            : `A new version (${meta.versionName}) is available. Please update to continue.`)
+        const installMode = crossApp ? 'cross_app' : 'inplace'
 
+        const written = {
+          [UPDATE_KEYS.apkUrl]: apkUrl,
+          [UPDATE_KEYS.apkHash]: sha256,
+          [UPDATE_KEYS.packageName]: meta.packageName,
+          [UPDATE_KEYS.source]: nextSource,
+          [UPDATE_KEYS.title]: autoTitle,
+          [UPDATE_KEYS.message]: autoMessage,
+          [UPDATE_KEYS.installMode]: installMode,
+          ...(stableVersion > 0
+            ? { [UPDATE_KEYS.stableVersionCode]: String(stableVersion) }
+            : {}),
+          ...(crossApp
+            ? {
+                [UPDATE_KEYS.promoVersionCode]: String(meta.versionCode),
+                [UPDATE_KEYS.promoVersionName]: meta.versionName,
+              }
+            : {
+                [UPDATE_KEYS.versionCode]: String(meta.versionCode),
+                [UPDATE_KEYS.versionName]: meta.versionName,
+                [UPDATE_KEYS.promoVersionCode]: '0',
+                [UPDATE_KEYS.promoVersionName]: '',
+              }),
+        }
         const next = {
           ...rowsBefore,
-          [UPDATE_KEYS.apkUrl]: apkUrl,
-          [UPDATE_KEYS.apkHash]: sha256,
-          [UPDATE_KEYS.versionCode]: String(meta.versionCode),
-          [UPDATE_KEYS.versionName]: meta.versionName,
-          [UPDATE_KEYS.packageName]: meta.packageName,
-          [UPDATE_KEYS.source]: 'apk',
-          [UPDATE_KEYS.title]: autoTitle,
-          [UPDATE_KEYS.message]: autoMessage,
+          ...written,
         }
-        await writeSettingsMap(pool, {
-          [UPDATE_KEYS.apkUrl]: apkUrl,
-          [UPDATE_KEYS.apkHash]: sha256,
-          [UPDATE_KEYS.versionCode]: String(meta.versionCode),
-          [UPDATE_KEYS.versionName]: meta.versionName,
-          [UPDATE_KEYS.packageName]: meta.packageName,
-          [UPDATE_KEYS.source]: 'apk',
-          [UPDATE_KEYS.title]: autoTitle,
-          [UPDATE_KEYS.message]: autoMessage,
-        })
+        await writeSettingsMap(pool, written)
 
         const decisionData = toPublicConfig(next, 'upload-apk')
         publishAppUpdateChanged('apk_uploaded', decisionData, { versionCode: meta.versionCode })
@@ -682,9 +809,13 @@ appUpdateRouter.post('/settings/app-update/upload-apk', requireAdminPanelAccess,
           ok: true,
           apkUrl: stored.apkUrl,
           sha256: stored.sha256,
-          versionCode: meta.versionCode,
-          versionName: meta.versionName,
+          versionCode: stored.versionCode,
+          versionName: stored.versionName,
+          apkVersionCode: meta.versionCode,
+          apkVersionName: meta.versionName,
           packageName: meta.packageName,
+          installMode: stored.installMode,
+          crossApp,
           filename: finalFilename,
           sizeBytes: fs.statSync(finalPath).size,
           softUpdate: stored.softUpdate,
@@ -738,23 +869,34 @@ appUpdateRouter.post('/settings/app-update/parse-playstore', requireAdminPanelAc
     const updateTitle = meta.title || prevTitle
     const updateMessage = text(rowsBefore[UPDATE_KEYS.message])
 
+    const parsedPackage = text(meta.packageId, 256)
+    const parsedInstallMode = isPromotionalApkPackage(parsedPackage) ? 'cross_app' : 'inplace'
+    const parsedStableVersion = stableVersionAfterSettingsSave({
+      incomingPackageName: parsedPackage,
+      incomingVersionCode: rowsBefore[UPDATE_KEYS.versionCode],
+      storedPackageName: rowsBefore[UPDATE_KEYS.packageName],
+      storedVersionCode: rowsBefore[UPDATE_KEYS.versionCode],
+      storedStableVersionCode: rowsBefore[UPDATE_KEYS.stableVersionCode],
+    })
+
     if (persist) {
-      await writeSettingsMap(pool, {
+      const playWrites = {
         [UPDATE_KEYS.playstoreUrl]: playCheck.value,
         [UPDATE_KEYS.versionName]: text(meta.versionName, 64),
-        [UPDATE_KEYS.packageName]: text(meta.packageId, 256),
+        [UPDATE_KEYS.packageName]: parsedPackage,
         [UPDATE_KEYS.title]: text(updateTitle, 256),
         [UPDATE_KEYS.message]: updateMessage,
         [UPDATE_KEYS.source]: 'play',
-      })
+        [UPDATE_KEYS.installMode]: parsedInstallMode,
+        ...(parsedStableVersion > 0
+          ? { [UPDATE_KEYS.stableVersionCode]: String(parsedStableVersion) }
+          : {}),
+      }
+      await writeSettingsMap(pool, playWrites)
 
       const next = {
         ...rowsBefore,
-        [UPDATE_KEYS.playstoreUrl]: playCheck.value,
-        [UPDATE_KEYS.versionName]: text(meta.versionName, 64),
-        [UPDATE_KEYS.packageName]: text(meta.packageId, 256),
-        [UPDATE_KEYS.title]: text(updateTitle, 256),
-        [UPDATE_KEYS.source]: 'play',
+        ...playWrites,
       }
       const decisionData = toPublicConfig(next, 'parse-playstore')
       publishAppUpdateChanged('playstore_parsed', decisionData)
@@ -775,6 +917,7 @@ appUpdateRouter.post('/settings/app-update/parse-playstore', requireAdminPanelAc
       updateTitle: persist ? stored?.updateTitle : updateTitle,
       updateMessage: persist ? stored?.updateMessage : updateMessage,
       source: persist ? normalizeUiSource(stored?.source) : 'play',
+      installMode: persist ? stored?.installMode : parsedInstallMode,
       versionCodeNote:
         'Google Play listings do not expose Android versionCode — set it manually or upload an APK.',
     })
@@ -807,6 +950,8 @@ function updateCheckJsonFromOta(ota) {
     ...(o.latest_version_code != null ? { latest_version_code: o.latest_version_code } : {}),
     version_name: o.version_name,
     package_name: o.package_name,
+    install_mode: o.install_mode === 'cross_app' ? 'cross_app' : 'inplace',
+    cross_app_promotion: o.cross_app_promotion === true,
     ...(o.update_target_reason ? { update_target_reason: o.update_target_reason } : {}),
     require_update_before_channel_playback: o.require_update_before_channel_playback === true,
     channel_playback_block_title: o.channel_playback_block_title || '',

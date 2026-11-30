@@ -28,8 +28,18 @@ function defaultCfg() {
     versionCode: 0,
     versionName: '',
     packageName: '',
+    installMode: 'inplace',
+    promoVersionCode: 0,
+    promoVersionName: '',
     requireUpdateBeforeChannelPlayback: false,
   }
+}
+
+function resolveInstallMode(installMode, packageName) {
+  const pkg = String(packageName ?? '').trim()
+  if (pkg === 'com.osmanitv.app') return 'cross_app'
+  if (pkg === 'com.burudanitv.app') return 'inplace'
+  return installMode === 'cross_app' ? 'cross_app' : 'inplace'
 }
 
 function cloneCfg(value) {
@@ -88,6 +98,8 @@ function normalizeRuntimePayload(payload) {
     version_code: Number(body.version_code) || 0,
     version_name: String(body.version_name ?? '').trim(),
     package_name: String(body.package_name ?? '').trim(),
+    install_mode: body.install_mode === 'cross_app' ? 'cross_app' : 'inplace',
+    cross_app_promotion: body.cross_app_promotion === true,
   }
 }
 
@@ -112,6 +124,12 @@ function normalizeSettingsPayload(settings, runtime) {
     versionCode: Number.isFinite(versionCodeNum) && versionCodeNum > 0 ? Math.trunc(versionCodeNum) : 0,
     versionName: String(body.versionName ?? body.version_name ?? runtimeBody.version_name ?? '').trim(),
     packageName: String(body.packageName ?? body.package_name ?? runtimeBody.package_name ?? '').trim(),
+    installMode: resolveInstallMode(
+      body.installMode ?? body.install_mode ?? runtimeBody.install_mode,
+      body.packageName ?? body.package_name ?? runtimeBody.package_name,
+    ),
+    promoVersionCode: Number(body.promoVersionCode ?? body.promo_version_code) || 0,
+    promoVersionName: String(body.promoVersionName ?? body.promo_version_name ?? '').trim(),
     requireUpdateBeforeChannelPlayback:
       body.requireUpdateBeforeChannelPlayback === true ||
       body.require_update_before_channel_playback === true,
@@ -131,14 +149,28 @@ function isLikelyPlayStoreUrl(value) {
 
 function applyUploadResultToDraft(prev, result) {
   if (!result || typeof result !== 'object') return prev
+  const packageName = String(result.packageName ?? prev.packageName ?? '').trim()
+  const installMode = resolveInstallMode(result.installMode, packageName)
   return {
     ...prev,
-    source: 'apk',
+    source:
+      installMode === 'cross_app'
+        ? normalizeRuntimeSource(result.source ?? prev.source)
+        : 'apk',
+    installMode,
     apkUrl: String(result.apkUrl ?? prev.apkUrl ?? '').trim(),
     sha256: String(result.sha256 ?? prev.sha256 ?? '').trim(),
     versionCode: Number(result.versionCode) || prev.versionCode,
     versionName: String(result.versionName ?? prev.versionName ?? '').trim(),
-    packageName: String(result.packageName ?? prev.packageName ?? '').trim(),
+    promoVersionCode:
+      installMode === 'cross_app'
+        ? Number(result.apkVersionCode) || prev.promoVersionCode
+        : 0,
+    promoVersionName:
+      installMode === 'cross_app'
+        ? String(result.apkVersionName ?? prev.promoVersionName ?? '').trim()
+        : '',
+    packageName,
     updateTitle: String(result.updateTitle ?? prev.updateTitle ?? '').trim(),
     updateMessage: String(result.updateMessage ?? prev.updateMessage ?? '').trim(),
   }
@@ -159,6 +191,21 @@ function previewModeLabel(draft) {
 
 function previewSourceLabel(source) {
   return source === 'play' ? 'Google Play Store' : 'In-App APK Update'
+}
+
+function previewAudienceLabel(draft) {
+  if (draft.installMode === 'cross_app') {
+    return String(draft.playstoreUrl || '').trim()
+      ? 'All versions · Play Store, separate app'
+      : 'Stored APK · not an in-place update'
+  }
+  return draft.source === 'play' ? 'All versions' : 'Below version 24'
+}
+
+function previewDeliveryLabel(draft) {
+  return draft.installMode === 'cross_app'
+    ? 'Promotional APK (Osmani TV Two)'
+    : 'Osmani TV One in-place update'
 }
 
 function ModeToggleRow({ title, description, checked, onChange }) {
@@ -282,6 +329,10 @@ function AppUpdatePage() {
           playstoreUrl: String(result.playstoreUrl ?? trimmed).trim(),
           versionName: String(result.versionName ?? d.versionName ?? '').trim(),
           packageName: String(result.packageName ?? result.packageId ?? d.packageName ?? '').trim(),
+          installMode: resolveInstallMode(
+            result.installMode,
+            result.packageName ?? result.packageId ?? d.packageName,
+          ),
           versionCode:
             Number(result.versionCode) > 0
               ? Math.trunc(Number(result.versionCode))
@@ -403,9 +454,13 @@ function AppUpdatePage() {
       setVersionManualOverride(false)
       setDraft((d) => applyUploadResultToDraft(d, result))
       await load()
+      const uploadedPackage = String(result?.packageName ?? '').trim()
+      const crossApp = resolveInstallMode(result?.installMode, uploadedPackage) === 'cross_app'
       showFlash(
         'success',
-        `APK v${result?.versionName ?? result?.versionCode ?? ''} uploaded — version, hash, and URL saved automatically.`,
+        crossApp
+          ? `Promotional APK stored (${uploadedPackage} ${result?.apkVersionName || ''} / code ${result?.apkVersionCode ?? ''}). Catalog version is unchanged, and Osmani TV One will not install it in place.`
+          : `APK v${result?.versionName ?? result?.versionCode ?? ''} uploaded — version, hash, and URL saved automatically.`,
       )
     } catch (err) {
       const message = err?.message || 'APK upload failed'
@@ -568,6 +623,9 @@ function AppUpdatePage() {
                   <p className="mt-1.5 text-xs text-slate-500">
                     Latest saved: {savedSnapshot.versionCode || 0}
                     {draft.versionCode > 0 ? ` · draft: ${draft.versionCode}` : ''}
+                    {draft.installMode === 'cross_app' && draft.promoVersionCode > 0
+                      ? ` · uploaded APK code ${draft.promoVersionCode}${draft.promoVersionName ? ` (${draft.promoVersionName})` : ''}`
+                      : ''}
                   </p>
                 </div>
                 <div>
@@ -587,10 +645,21 @@ function AppUpdatePage() {
                 <input
                   readOnly={!versionManualOverride}
                   value={draft.packageName}
-                  onChange={(e) => setDraft((d) => ({ ...d, packageName: e.target.value }))}
+                  onChange={(e) =>
+                    setDraft((d) => ({
+                      ...d,
+                      packageName: e.target.value,
+                      installMode: resolveInstallMode(d.installMode, e.target.value),
+                    }))
+                  }
                   className={`${versionManualOverride ? inputClass() : readOnlyInputClass()} font-mono text-xs`}
                   placeholder="com.example.app"
                 />
+                <p className="mt-1.5 text-xs text-slate-500">
+                  {draft.installMode === 'cross_app'
+                    ? 'Promotional package. Osmani TV One keeps its own package and will not install this APK in place. A Play Store URL opens Google Play.'
+                    : 'Osmani TV One package. An in-place update is allowed only for com.burudanitv.app.'}
+                </p>
               </div>
             </section>
 
@@ -598,7 +667,8 @@ function AppUpdatePage() {
               <div>
                 <h2 className="text-lg font-bold text-white">APK upload</h2>
                 <p className="mt-1 text-sm text-slate-500">
-                  Upload a release APK — URL and SHA-256 are saved automatically
+                  Upload an Osmani TV One APK, or the allowed promotional APK (com.osmanitv.app). URL,
+                  SHA-256, and the real package name are saved. Other packages are rejected.
                 </p>
               </div>
 
@@ -757,11 +827,9 @@ function AppUpdatePage() {
               </div>
               <p className="mb-4 text-sm text-slate-500">Summary of current draft settings</p>
               <PreviewRow label="Mode" value={previewMode} />
+              <PreviewRow label="Delivery" value={previewDeliveryLabel(draft)} />
               <PreviewRow label="Source" value={previewSource} />
-              <PreviewRow
-                label="Audience"
-                value={draft.source === 'play' ? 'All versions' : 'Below version 24'}
-              />
+              <PreviewRow label="Audience" value={previewAudienceLabel(draft)} />
               <PreviewRow label="Auto Download" value={previewAuto} />
               <PreviewRow label="Version" value={previewVersion} />
             </section>
@@ -792,6 +860,11 @@ function AppUpdatePage() {
                 <RuntimeField label="version_code" value={String(runtime.version_code || 0)} />
                 <RuntimeField label="version_name" value={runtime.version_name || '—'} />
                 <RuntimeField label="package_name" value={runtime.package_name || '—'} wide />
+                <RuntimeField label="install_mode" value={runtime.install_mode || 'inplace'} />
+                <RuntimeField
+                  label="cross_app_promotion"
+                  value={runtime.cross_app_promotion ? 'true' : 'false'}
+                />
               </div>
             </section>
           </form>

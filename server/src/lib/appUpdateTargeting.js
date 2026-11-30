@@ -9,7 +9,56 @@
  * version code receives the admin decision. The saved version code does not
  * include or exclude anyone. The download URL sent to the app is the Play Store
  * listing, so the update action cannot sideload an Osmani TV One APK.
+ *
+ * A configured cross-app package (Osmani TV Two) is a separate Android application.
+ * Its APK may be stored, but update-check must not tell Osmani TV One to install it
+ * in place. When a Play Store URL is set, the client payload opens that listing.
  */
+
+/** Osmani TV One. In-place APK updates are allowed only for this package. */
+export const APP_UPDATE_STABLE_PACKAGE = 'com.burudanitv.app'
+
+/** Osmani TV Two. Allowed as an explicit promotional upload, never as an in-place update. */
+const DEFAULT_PROMOTIONAL_PACKAGES = ['com.osmanitv.app']
+
+/**
+ * Explicit promotional packages. The default is Osmani TV Two.
+ * APP_UPDATE_PROMOTIONAL_PACKAGES may add more package ids (comma-separated).
+ * It cannot allow every package, and it cannot turn Osmani TV One into a cross-app upload.
+ */
+export function promotionalPackageAllowlist() {
+  const raw = String(process.env.APP_UPDATE_PROMOTIONAL_PACKAGES ?? '').trim()
+  const extra = raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+  const merged = []
+  for (const pkg of [...DEFAULT_PROMOTIONAL_PACKAGES, ...extra]) {
+    if (!pkg || pkg === APP_UPDATE_STABLE_PACKAGE || merged.includes(pkg)) continue
+    merged.push(pkg)
+  }
+  return merged
+}
+
+export function isPromotionalApkPackage(packageName) {
+  const pkg = String(packageName ?? '').trim()
+  if (!pkg || pkg === APP_UPDATE_STABLE_PACKAGE) return false
+  return promotionalPackageAllowlist().includes(pkg)
+}
+
+export function isAllowedApkPackage(packageName) {
+  const pkg = String(packageName ?? '').trim()
+  return pkg === APP_UPDATE_STABLE_PACKAGE || isPromotionalApkPackage(pkg)
+}
+
+function packageModeFields(data) {
+  const pkg = String(data?.package_name ?? data?.packageName ?? '').trim()
+  const crossApp = isPromotionalApkPackage(pkg)
+  return {
+    install_mode: crossApp ? 'cross_app' : 'inplace',
+    cross_app_promotion: crossApp,
+  }
+}
 
 export function parseVersionCode(value) {
   const n = Number(value)
@@ -122,10 +171,60 @@ export function applyAppUpdateClientDecision(data, clientVersionInput) {
   })
 
   if (client <= 0) {
+    const blockSideload =
+      packageModeFields(out).cross_app_promotion && !isPlayStoreUpdateSource(out)
     return enrichAppUpdateClientFields({
       ...out,
+      ...packageModeFields(out),
       decision: 'NONE',
       update_target_reason: 'unknown_client_version',
+      ...(blockSideload
+        ? {
+            apk_url: '',
+            apkUrl: '',
+            apk_sha256: '',
+            sha256: '',
+            auto_download: false,
+            autoDownload: false,
+          }
+        : {}),
+    })
+  }
+
+  // Different package: never an in-place Osmani TV One install. A Play Store URL
+  // stays the client action. Without one, there is no install instruction.
+  if (packageModeFields(out).cross_app_promotion && !isPlayStoreUpdateSource(out)) {
+    const storeUrl = String(out.playstore_url ?? out.playstoreUrl ?? '').trim()
+    const decision = String(out.decision ?? 'NONE').toUpperCase()
+    const catalog = parseVersionCode(out.version_code ?? out.versionCode)
+    const base = {
+      ...out,
+      ...packageModeFields(out),
+      auto_download: false,
+      autoDownload: false,
+    }
+    if ((decision === 'SOFT' || decision === 'FORCE') && storeUrl) {
+      const offered = playStoreOfferVersionCode(catalog, client)
+      return enrichAppUpdateClientFields({
+        ...base,
+        source: 'play',
+        latest_version_code: offered,
+        latestVersionCode: offered,
+        apk_url: '',
+        apkUrl: '',
+        apk_sha256: '',
+        sha256: '',
+        update_target_reason: 'cross_app_promotion',
+      })
+    }
+    return enrichAppUpdateClientFields({
+      ...base,
+      decision: 'NONE',
+      apk_url: '',
+      apkUrl: '',
+      apk_sha256: '',
+      sha256: '',
+      update_target_reason: 'cross_app_not_inplace',
     })
   }
 
@@ -136,6 +235,7 @@ export function applyAppUpdateClientDecision(data, clientVersionInput) {
     const decision = String(out.decision ?? 'NONE').toUpperCase()
     const promoted = {
       ...out,
+      ...packageModeFields(out),
       latest_version_code: offered,
       latestVersionCode: offered,
       update_target_reason: 'play_store_all_versions',
@@ -154,11 +254,12 @@ export function applyAppUpdateClientDecision(data, clientVersionInput) {
   if (client >= APP_UPDATE_NEVER_MIN) {
     return enrichAppUpdateClientFields({
       ...out,
+      ...packageModeFields(out),
       decision: 'NONE',
       update_target_reason: 'version_24_plus',
     })
   }
-  return { ...out, update_target_reason: 'below_catalog_version' }
+  return { ...out, ...packageModeFields(out), update_target_reason: 'below_catalog_version' }
 }
 
 export function clientVersionFromRequest(req) {

@@ -2,11 +2,21 @@
  * Verify update-check: APK source keeps v24+ on NONE.
  * Play Store source offers the admin decision to every reported version.
  */
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseApkMetadata } from '../src/lib/apkMetadata.js'
 import {
   APP_UPDATE_NEVER_MIN,
   applyAppUpdateClientDecision,
 } from '../src/lib/appUpdateTargeting.js'
-import { validateApkUploadVersionCode } from '../src/lib/appUpdateUploadValidation.js'
+import {
+  assertSettingsVersionAllowed,
+  stableVersionAfterUpload,
+  validateApkUploadVersionCode,
+  versionBaselineForApkUpload,
+} from '../src/lib/appUpdateUploadValidation.js'
 
 const VPS_API = String(process.env.VPS_API || 'https://api.osmanitv.com').replace(/\/+$/, '')
 const RENDER_API = String(
@@ -101,15 +111,128 @@ for (const c of [
     stored: 24,
     wantOk: true,
     wantReupload: false,
+    wantCrossApp: false,
+  },
+  {
+    label: 'upgrade v25 arbitrary package',
+    meta: { versionCode: 25, packageName: 'com.other.app' },
+    stored: 24,
+    wantOk: false,
+  },
+  {
+    label: 'promo same version',
+    meta: { versionCode: 24, packageName: 'com.osmanitv.app' },
+    stored: 24,
+    wantOk: true,
+    wantReupload: false,
+    wantCrossApp: true,
+  },
+  {
+    label: 'promo lower version',
+    meta: { versionCode: 3, packageName: 'com.osmanitv.app' },
+    stored: 24,
+    wantOk: true,
+    wantReupload: false,
+    wantCrossApp: true,
+  },
+  {
+    label: 'promo higher version',
+    meta: { versionCode: 40, packageName: 'com.osmanitv.app' },
+    stored: 24,
+    wantOk: true,
+    wantReupload: false,
+    wantCrossApp: true,
   },
 ]) {
   const got = validateApkUploadVersionCode(c.meta, c.stored)
   if (got.ok !== c.wantOk) {
-    fail(`${c.label}: ok=${got.ok}, want ${c.wantOk}`)
+    fail(`${c.label}: ok=${got.ok}, want ${c.wantOk} (${got.error || ''})`)
   } else if (got.ok && Boolean(got.reupload) !== Boolean(c.wantReupload)) {
     fail(`${c.label}: reupload=${got.reupload}, want ${c.wantReupload}`)
+  } else if (got.ok && Boolean(got.crossApp) !== Boolean(c.wantCrossApp)) {
+    fail(`${c.label}: crossApp=${got.crossApp}, want ${c.wantCrossApp}`)
   } else {
-    pass(`${c.label} => ${got.ok ? (got.reupload ? 'reupload' : 'upgrade') : 'rejected'}`)
+    pass(
+      `${c.label} => ${got.ok ? (got.crossApp ? 'cross-app' : got.reupload ? 'reupload' : 'upgrade') : 'rejected'}`,
+    )
+  }
+}
+
+const preserved = stableVersionAfterUpload({
+  crossApp: true,
+  uploadedVersionCode: 3,
+  storedPackageName: 'com.burudanitv.app',
+  storedVersionCode: 24,
+  storedStableVersionCode: 0,
+})
+if (preserved !== 24) fail(`promo upload preserved stable version ${preserved}, want 24`)
+else pass('promo upload keeps Osmani TV One version 24')
+
+const fallbackBaseline = versionBaselineForApkUpload({
+  storedPackageName: 'com.osmanitv.app',
+  storedVersionCode: 24,
+  storedStableVersionCode: 0,
+})
+if (fallbackBaseline !== 24) fail(`missing stable baseline fell through to ${fallbackBaseline}`)
+else pass('promo catalog without a saved baseline still protects version 24')
+
+const baseline = versionBaselineForApkUpload({
+  storedPackageName: 'com.osmanitv.app',
+  storedVersionCode: 3,
+  storedStableVersionCode: preserved,
+})
+const oneAgain = validateApkUploadVersionCode(
+  { versionCode: 24, packageName: 'com.burudanitv.app' },
+  baseline,
+)
+if (!oneAgain.ok || !oneAgain.reupload) fail(`One reupload after promo: ${JSON.stringify(oneAgain)}`)
+else pass('One v24 still reuploads against preserved version 24')
+
+const downgradeBlocked = assertSettingsVersionAllowed({
+  incomingPackageName: 'com.burudanitv.app',
+  incomingVersionCode: 23,
+  storedPackageName: 'com.burudanitv.app',
+  storedVersionCode: 24,
+  storedStableVersionCode: 24,
+})
+if (downgradeBlocked.ok) fail('One downgrade was allowed')
+else pass('One downgrade still rejected')
+
+const promoSave = assertSettingsVersionAllowed({
+  incomingPackageName: 'com.osmanitv.app',
+  incomingVersionCode: 3,
+  storedPackageName: 'com.burudanitv.app',
+  storedVersionCode: 24,
+  storedStableVersionCode: 24,
+})
+if (!promoSave.ok) fail(`promo settings save rejected: ${promoSave.error}`)
+else pass('promo settings save is not a One downgrade')
+
+const oneApkPath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../tmp-apk/osmani-v24-1.8.2.apk',
+)
+if (!fs.existsSync(oneApkPath)) {
+  fail(`missing genuine APK fixture ${oneApkPath}`)
+} else {
+  const oneMeta = await parseApkMetadata(oneApkPath)
+  const oneHash = crypto.createHash('sha256').update(fs.readFileSync(oneApkPath)).digest('hex')
+  if (!oneMeta) fail('could not parse genuine Osmani TV One APK')
+  else if (oneMeta.packageName !== 'com.burudanitv.app') {
+    fail(`One APK package=${oneMeta.packageName}`)
+  } else if (!/^[a-f0-9]{64}$/.test(oneHash)) fail('One APK sha256 invalid')
+  else {
+    const same = validateApkUploadVersionCode(oneMeta, oneMeta.versionCode)
+    const older = validateApkUploadVersionCode(oneMeta, oneMeta.versionCode + 1)
+    const newerSlot = validateApkUploadVersionCode(oneMeta, Math.max(1, oneMeta.versionCode - 1))
+    if (!same.ok || !same.reupload || same.crossApp) fail(`One same-version upload: ${JSON.stringify(same)}`)
+    else if (older.ok) fail('One downgrade was accepted')
+    else if (!newerSlot.ok || newerSlot.crossApp) fail(`One upgrade slot: ${JSON.stringify(newerSlot)}`)
+    else {
+      pass(
+        `genuine One APK ${oneMeta.packageName} v${oneMeta.versionName} (${oneMeta.versionCode}) sha256 ${oneHash.slice(0, 12)}…`,
+      )
+    }
   }
 }
 

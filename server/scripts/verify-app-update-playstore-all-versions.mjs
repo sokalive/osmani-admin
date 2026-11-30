@@ -97,6 +97,58 @@ for (const version of [15, 23, 24, 30]) {
   else pass(`apk v${version} => ${got.decision}`)
 }
 
+const crossApk = {
+  decision: 'SOFT',
+  source: 'apk',
+  version_code: 9,
+  version_name: '2.0.0',
+  package_name: 'com.osmanitv.app',
+  playstore_url: STORE,
+  apk_url: 'https://osmanitv.b-cdn.net/uploads/apks/promo-com.osmanitv.app-v9-2.0.0.apk',
+  apk_sha256: 'cd'.repeat(32),
+  auto_download: true,
+}
+for (const version of [15, 23, 24, 30]) {
+  const got = applyAppUpdateClientDecision(crossApk, version)
+  const ota = appUpdateToOtaPayload(got, 1)
+  if (got.decision !== 'SOFT') fail(`cross-app v${version} decision=${got.decision}`)
+  else if (ota.install_mode !== 'cross_app' || ota.cross_app_promotion !== true) {
+    fail(`cross-app v${version} mode=${ota.install_mode} promo=${ota.cross_app_promotion}`)
+  } else if (ota.package_name !== 'com.osmanitv.app') fail(`cross-app v${version} package=${ota.package_name}`)
+  else if (ota.apk_url || ota.apk_sha256) fail(`cross-app v${version} still exposes apk`)
+  else if (ota.source !== 'play' || ota.playstore_url !== STORE) {
+    fail(`cross-app v${version} source=${ota.source} url=${ota.playstore_url}`)
+  } else if (ota.auto_download !== false) fail(`cross-app v${version} auto_download on`)
+  else if (ota.update_target_reason !== 'cross_app_promotion') {
+    fail(`cross-app v${version} reason=${ota.update_target_reason}`)
+  } else pass(`cross-app v${version} opens Play Store, package ${ota.package_name}`)
+}
+
+const crossNoStore = applyAppUpdateClientDecision(
+  { ...crossApk, playstore_url: '', decision: 'FORCE' },
+  16,
+)
+if (crossNoStore.decision !== 'NONE' || crossNoStore.apk_url) {
+  fail(`cross-app without store still installable: ${crossNoStore.decision} ${crossNoStore.apk_url}`)
+} else if (crossNoStore.update_target_reason !== 'cross_app_not_inplace') {
+  fail(`cross-app without store reason=${crossNoStore.update_target_reason}`)
+} else pass('cross-app without Play URL is not an in-place install')
+
+const oneStill = applyAppUpdateClientDecision(
+  {
+    decision: 'SOFT',
+    source: 'apk',
+    version_code: 24,
+    package_name: 'com.burudanitv.app',
+    apk_url: APK,
+    apk_sha256: 'ab'.repeat(32),
+  },
+  16,
+)
+if (oneStill.decision !== 'SOFT' || oneStill.apk_url !== APK || oneStill.install_mode !== 'inplace') {
+  fail(`One in-place changed: ${oneStill.decision} ${oneStill.install_mode} ${oneStill.apk_url}`)
+} else pass('One in-place APK update still exposes its own URL')
+
 const playIdle = applyAppUpdateClientDecision(
   { ...play, decision: 'NONE', softUpdate: false, forceUpdate: false },
   24,
