@@ -1,0 +1,51 @@
+name: Contabo APK upload timeout forensics
+
+on:
+  workflow_dispatch:
+
+jobs:
+  forensics:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Skip when CONTABO_SSH_KEY is not configured
+        id: gate
+        env:
+          CONTABO_SSH_KEY: ${{ secrets.CONTABO_SSH_KEY }}
+        run: |
+          if [ -z "${CONTABO_SSH_KEY}" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read nginx and API upload logs
+        if: steps.gate.outputs.skip != 'true'
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: 144.91.117.90
+          username: root
+          key: ${{ secrets.CONTABO_SSH_KEY }}
+          command_timeout: 4m
+          script: |
+            set -euo pipefail
+            echo '=== NODE ==='
+            node -p 'process.version'
+            echo '=== SNIPPET UPLOAD BLOCK ==='
+            grep -n -E 'client_max_body_size|client_body_timeout|client_header_timeout|proxy_read_timeout|proxy_send_timeout|proxy_request_buffering|upload-apk|send_timeout' /etc/nginx/snippets/osmani-node-api.conf || true
+            echo '=== NGINX -T MATCH ==='
+            nginx -T 2>/dev/null | awk '
+              /server_name api.osmanitv.com/ {s=1}
+              /server_name admin.osmanitv.com/ {s=1}
+              s && /client_max_body_size|client_body_timeout|upload-apk|proxy_read_timeout|proxy_request_buffering|location / {print}
+              /^}/ {if(s){print "---"}; s=0}
+            ' | head -n 160
+            echo '=== ERROR LOG 408 / BODY ==='
+            grep -E '408|client intended to send too large|upload-apk|upstream timed out|client_body' /var/log/nginx/error.log | tail -n 80 || true
+            echo '=== ACCESS UPLOAD ==='
+            grep 'upload-apk' /var/log/nginx/access.log | tail -n 40 || true
+            echo '=== PM2 UPLOAD ==='
+            pm2 logs osmani-admin-api --lines 400 --nostream 2>/dev/null | grep -E 'upload-apk|408|request timeout|Request timeout|apkMetadata|APK' | tail -n 80 || true
+            echo '=== PARTIAL APKS ==='
+            ls -lh /var/www/osmani-admin-api/server/uploads/apks 2>/dev/null | tail -n 30 || true
+            echo '=== NODE TIMEOUT DEFAULTS ==='
+            node -e "const h=require('http'); const s=h.createServer(); console.log(JSON.stringify({requestTimeout:s.requestTimeout,headersTimeout:s.headersTimeout,timeout:s.timeout,keepAliveTimeout:s.keepAliveTimeout})); s.close();"
