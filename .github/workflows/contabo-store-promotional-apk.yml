@@ -23,29 +23,43 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Download the APK on the VPS and store it
+      - name: Download the APK on the runner
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          SOURCE_URL: ${{ inputs.source_url }}
+        run: |
+          set -euo pipefail
+          case "${SOURCE_URL}" in
+            https://*) ;;
+            *) echo "source must be https" >&2; exit 1 ;;
+          esac
+          curl -fL --http1.1 --retry 5 --retry-all-errors --retry-delay 3 -o osmani-tv-two.apk "${SOURCE_URL}"
+          BYTES=$(stat -c %s osmani-tv-two.apk)
+          echo "downloaded_bytes=${BYTES}"
+          test "${BYTES}" -eq 112790557
+
+      - name: Copy the APK to the VPS
+        if: steps.gate.outputs.skip != 'true'
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: 144.91.117.90
+          username: root
+          key: ${{ secrets.CONTABO_SSH_KEY }}
+          source: osmani-tv-two.apk
+          target: /tmp
+          overwrite: true
+
+      - name: Store the promotional APK
         if: steps.gate.outputs.skip != 'true'
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: 144.91.117.90
           username: root
           key: ${{ secrets.CONTABO_SSH_KEY }}
-          command_timeout: 20m
-          envs: SOURCE_URL
+          command_timeout: 10m
           script: |
             set -euo pipefail
-            test -n "${SOURCE_URL}"
-            case "${SOURCE_URL}" in
-              https://*) ;;
-              *) echo "source must be https" >&2; exit 1 ;;
-            esac
-            rm -f /tmp/osmani-tv-two.apk
-            curl -fL --retry 3 --retry-delay 2 -o /tmp/osmani-tv-two.apk "${SOURCE_URL}"
-            BYTES=$(stat -c %s /tmp/osmani-tv-two.apk)
-            echo "downloaded_bytes=${BYTES}"
-            test "${BYTES}" -gt 100000000
+            test -f /tmp/osmani-tv-two.apk
             cd /var/www/osmani-admin-api/server
             node scripts/store-promotional-apk.mjs /tmp/osmani-tv-two.apk
             rm -f /tmp/osmani-tv-two.apk
-        env:
-          SOURCE_URL: ${{ inputs.source_url }}
