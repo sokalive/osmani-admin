@@ -212,7 +212,6 @@ export function applyAppUpdateClientDecision(data, clientVersionInput) {
   if (packageModeFields(out).cross_app_promotion) {
     const storeUrl = String(out.playstore_url ?? out.playstoreUrl ?? '').trim()
     const apkUrl = promotionalApkUrl(out)
-    const decision = String(out.decision ?? 'NONE').toUpperCase()
     const catalog = parseVersionCode(out.version_code ?? out.versionCode)
     const base = {
       ...out,
@@ -232,20 +231,6 @@ export function applyAppUpdateClientDecision(data, clientVersionInput) {
         latest_version_code: catalog,
         latestVersionCode: catalog,
         update_target_reason: 'cross_app_apk',
-      })
-    }
-    if ((decision === 'SOFT' || decision === 'FORCE') && storeUrl) {
-      const offered = playStoreOfferVersionCode(catalog, client)
-      return enrichAppUpdateClientFields({
-        ...base,
-        source: 'play',
-        latest_version_code: offered,
-        latestVersionCode: offered,
-        apk_url: '',
-        apkUrl: '',
-        apk_sha256: '',
-        sha256: '',
-        update_target_reason: 'cross_app_promotion',
       })
     }
     return enrichAppUpdateClientFields({

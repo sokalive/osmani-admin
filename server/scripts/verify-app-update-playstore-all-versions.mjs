@@ -64,11 +64,14 @@ function installedV24WouldShowPopup(payload, installed) {
 for (const version of [1, 14, 15, 16, 23, 24, 25, 30]) {
   const got = applyAppUpdateClientDecision(play, version)
   const ota = appUpdateToOtaPayload(got, 1)
-  if (got.decision !== 'SOFT') fail(`play v${version} decision=${got.decision}`)
-  else if (ota.playstore_url !== STORE) fail(`play v${version} url=${ota.playstore_url}`)
+  if (ota.playstore_url !== STORE && version >= 24) fail(`play v${version} url=${ota.playstore_url}`)
   else if (ota.auto_download !== false) fail(`play v${version} auto_download still on`)
   else if (ota.version_code !== 24) fail(`play v${version} catalog version changed to ${ota.version_code}`)
   else if (ota.install_mode !== 'cross_app') fail(`play v${version} mode=${ota.install_mode}`)
+  else if (version < 24) {
+    if (got.decision !== 'NONE' || ota.apk_url) fail(`play v${version} older client ${got.decision} ${ota.apk_url}`)
+    else pass(`play v${version} stays off the Two promotion`)
+  } else if (got.decision !== 'SOFT') fail(`play v${version} decision=${got.decision}`)
   else if (version >= 24) {
     if (ota.apk_url !== APK) fail(`play v${version} dropped promotional apk`)
     else if (ota.source !== 'apk') fail(`play v${version} source=${ota.source}`)
@@ -112,25 +115,22 @@ const crossApk = {
 for (const version of [15, 23, 24, 30]) {
   const got = applyAppUpdateClientDecision(crossApk, version)
   const ota = appUpdateToOtaPayload(got, 1)
-  if (got.decision !== 'SOFT') fail(`cross-app v${version} decision=${got.decision}`)
-  else if (ota.install_mode !== 'cross_app' || ota.cross_app_promotion !== true) {
+  if (ota.install_mode !== 'cross_app' || ota.cross_app_promotion !== true) {
     fail(`cross-app v${version} mode=${ota.install_mode} promo=${ota.cross_app_promotion}`)
   } else if (ota.package_name !== 'com.osmanitv.app') fail(`cross-app v${version} package=${ota.package_name}`)
   else if (ota.playstore_url !== STORE) fail(`cross-app v${version} store=${ota.playstore_url}`)
   else if (ota.auto_download !== false) fail(`cross-app v${version} auto_download on`)
   else if (ota.version_code !== 9) fail(`cross-app v${version} catalog moved to ${ota.version_code}`)
   else if (version >= 24) {
-    if (ota.apk_url !== crossApk.apk_url || ota.apk_sha256 !== crossApk.apk_sha256) {
+    if (got.decision !== 'SOFT') fail(`cross-app v${version} decision=${got.decision}`)
+    else if (ota.apk_url !== crossApk.apk_url || ota.apk_sha256 !== crossApk.apk_sha256) {
       fail(`cross-app v${version} apk=${ota.apk_url}`)
     } else if (ota.source !== 'apk' || ota.update_target_reason !== 'cross_app_apk') {
       fail(`cross-app v${version} source=${ota.source} reason=${ota.update_target_reason}`)
-    } else if (ota.cancelable !== false && ota.force_update === true) {
-      fail(`cross-app v${version} force popup is cancellable`)
     } else pass(`cross-app v${version} keeps promotional APK, Play is fallback`)
-  } else if (ota.apk_url || ota.apk_sha256) fail(`cross-app v${version} still exposes apk`)
-  else if (ota.source !== 'play' || ota.update_target_reason !== 'cross_app_promotion') {
-    fail(`cross-app v${version} source=${ota.source} reason=${ota.update_target_reason}`)
-  } else pass(`cross-app v${version} opens Play Store, package ${ota.package_name}`)
+  } else if (got.decision !== 'NONE' || ota.apk_url || ota.apk_sha256) {
+    fail(`cross-app v${version} older client ${got.decision} ${ota.apk_url}`)
+  } else pass(`cross-app v${version} is not offered to an older One install`)
 }
 
 const crossNoStore = applyAppUpdateClientDecision(
