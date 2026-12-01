@@ -443,6 +443,13 @@ async function main() {
         `🚀 API listening on port ${PORT}${isRenderRuntime() ? ' (Render early bind)' : ''}`,
       )
     })
+    // Nginx streams APK uploads (proxy_request_buffering off). Node's default
+    // requestTimeout is 300s and answers HTTP 408 before a ~100MB upload finishes.
+    // 30 minutes matches the upload location in osmani-node-api.conf.
+    server.requestTimeout = 30 * 60 * 1000
+    console.log(
+      `[http] requestTimeout=${server.requestTimeout}ms headersTimeout=${server.headersTimeout}ms`,
+    )
 
     server.on('error', (err) => {
       if (err && err.code === 'EADDRINUSE') {

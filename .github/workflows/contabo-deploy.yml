@@ -59,7 +59,9 @@ jobs:
                 READY="$(node -e "let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{try{const j=JSON.parse(s);process.stdout.write(String(j.startup?.ready===true&&String(j.commit||'')==='$COMMIT'))}catch{process.stdout.write('false')}})" </tmp/h.json)"
                 echo "probe $i ready=$READY $(head -c 350 /tmp/h.json)"
                 if [ "$READY" = "true" ]; then
-                  nginx -t && systemctl reload nginx || true
+                  cp "$ROOT/deploy/contabo/nginx/snippets/osmani-node-api.conf" /etc/nginx/snippets/osmani-node-api.conf
+                  nginx -t
+                  systemctl reload nginx
                   curl -fsSI https://api.osmanitv.com/api/health | head -5 || true
                   exit 0
                 fi

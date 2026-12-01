@@ -49,3 +49,7 @@ jobs:
             ls -lh /var/www/osmani-admin-api/server/uploads/apks 2>/dev/null | tail -n 30 || true
             echo '=== NODE TIMEOUT DEFAULTS ==='
             node -e "const h=require('http'); const s=h.createServer(); console.log(JSON.stringify({requestTimeout:s.requestTimeout,headersTimeout:s.headersTimeout,timeout:s.timeout,keepAliveTimeout:s.keepAliveTimeout})); s.close();"
+            echo '=== RUNNING REQUEST TIMEOUT ==='
+            pm2 logs osmani-admin-api --lines 200 --nostream 2>/dev/null | grep 'requestTimeout=' | tail -n 5 || true
+            echo '=== LIVE UPLOAD TIMEOUTS ==='
+            grep -n -A 12 'location = /api/settings/app-update/upload-apk' /etc/nginx/snippets/osmani-node-api.conf || true
