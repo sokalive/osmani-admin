@@ -65,23 +65,24 @@ for (const version of [1, 14, 15, 16, 23, 24, 25, 30]) {
   const got = applyAppUpdateClientDecision(play, version)
   const ota = appUpdateToOtaPayload(got, 1)
   if (got.decision !== 'SOFT') fail(`play v${version} decision=${got.decision}`)
-  else if (got.update_target_reason !== 'play_store_all_versions') {
-    fail(`play v${version} reason=${got.update_target_reason}`)
-  } else if (ota.playstore_url !== STORE) fail(`play v${version} url=${ota.playstore_url}`)
-  else if (ota.apk_url) fail(`play v${version} apk_url=${ota.apk_url}`)
+  else if (ota.playstore_url !== STORE) fail(`play v${version} url=${ota.playstore_url}`)
   else if (ota.auto_download !== false) fail(`play v${version} auto_download still on`)
-  else if (Number(ota.latest_version_code) <= version) {
+  else if (ota.version_code !== 24) fail(`play v${version} catalog version changed to ${ota.version_code}`)
+  else if (ota.install_mode !== 'cross_app') fail(`play v${version} mode=${ota.install_mode}`)
+  else if (version >= 24) {
+    if (ota.apk_url !== APK) fail(`play v${version} dropped promotional apk`)
+    else if (ota.source !== 'apk') fail(`play v${version} source=${ota.source}`)
+    else if (ota.update_target_reason !== 'cross_app_apk') {
+      fail(`play v${version} reason=${ota.update_target_reason}`)
+    } else if (Number(ota.latest_version_code) !== 24) {
+      fail(`play v${version} latest=${ota.latest_version_code}`)
+    } else pass(`play v${version} keeps promotional APK and Play fallback`)
+  } else if (ota.apk_url) fail(`play v${version} exposed apk to an older One client`)
+  else if (ota.source !== 'play' || ota.update_target_reason !== 'cross_app_promotion') {
+    fail(`play v${version} source=${ota.source} reason=${ota.update_target_reason}`)
+  } else if (Number(ota.latest_version_code) <= version) {
     fail(`play v${version} latest=${ota.latest_version_code}`)
-  } else if (ota.version_code !== 24) fail(`play v${version} catalog version changed to ${ota.version_code}`)
-  else pass(`play v${version} SOFT latest ${ota.latest_version_code} store only`)
-
-  const shown = installedV24WouldShowPopup(ota, version)
-  if (version >= 24) {
-    if (shown.visible) fail(`v${version} installed app would show popup; shipped v24 hides it`)
-    else pass(`v${version} API eligible; installed 1.8.2 app still hides the popup`)
-  } else if (!shown.visible || !shown.opensStore) {
-    fail(`v${version} popup/store ${JSON.stringify(shown)}`)
-  } else pass(`v${version} popup opens ${STORE}`)
+  } else pass(`play v${version} SOFT latest ${ota.latest_version_code} store only`)
 }
 
 const unknown = applyAppUpdateClientDecision(play, 0)
@@ -115,12 +116,20 @@ for (const version of [15, 23, 24, 30]) {
   else if (ota.install_mode !== 'cross_app' || ota.cross_app_promotion !== true) {
     fail(`cross-app v${version} mode=${ota.install_mode} promo=${ota.cross_app_promotion}`)
   } else if (ota.package_name !== 'com.osmanitv.app') fail(`cross-app v${version} package=${ota.package_name}`)
-  else if (ota.apk_url || ota.apk_sha256) fail(`cross-app v${version} still exposes apk`)
-  else if (ota.source !== 'play' || ota.playstore_url !== STORE) {
-    fail(`cross-app v${version} source=${ota.source} url=${ota.playstore_url}`)
-  } else if (ota.auto_download !== false) fail(`cross-app v${version} auto_download on`)
-  else if (ota.update_target_reason !== 'cross_app_promotion') {
-    fail(`cross-app v${version} reason=${ota.update_target_reason}`)
+  else if (ota.playstore_url !== STORE) fail(`cross-app v${version} store=${ota.playstore_url}`)
+  else if (ota.auto_download !== false) fail(`cross-app v${version} auto_download on`)
+  else if (ota.version_code !== 9) fail(`cross-app v${version} catalog moved to ${ota.version_code}`)
+  else if (version >= 24) {
+    if (ota.apk_url !== crossApk.apk_url || ota.apk_sha256 !== crossApk.apk_sha256) {
+      fail(`cross-app v${version} apk=${ota.apk_url}`)
+    } else if (ota.source !== 'apk' || ota.update_target_reason !== 'cross_app_apk') {
+      fail(`cross-app v${version} source=${ota.source} reason=${ota.update_target_reason}`)
+    } else if (ota.cancelable !== false && ota.force_update === true) {
+      fail(`cross-app v${version} force popup is cancellable`)
+    } else pass(`cross-app v${version} keeps promotional APK, Play is fallback`)
+  } else if (ota.apk_url || ota.apk_sha256) fail(`cross-app v${version} still exposes apk`)
+  else if (ota.source !== 'play' || ota.update_target_reason !== 'cross_app_promotion') {
+    fail(`cross-app v${version} source=${ota.source} reason=${ota.update_target_reason}`)
   } else pass(`cross-app v${version} opens Play Store, package ${ota.package_name}`)
 }
 
@@ -154,10 +163,23 @@ const playIdle = applyAppUpdateClientDecision(
   24,
 )
 if (playIdle.decision !== 'NONE') fail(`play toggles off v24 decision=${playIdle.decision}`)
-else if (playIdle.update_target_reason !== 'play_store_all_versions') {
+else if (playIdle.update_target_reason !== 'cross_app_apk') {
   fail(`play toggles off reason=${playIdle.update_target_reason}`)
-} else if (!playIdle.apk_url) fail('play toggles off cleared the stored APK')
-else pass('play toggles off keeps NONE and the stored APK')
+} else if (playIdle.apk_url !== APK) fail('play toggles off cleared the stored APK')
+else if (playIdle.force_update === true) fail('toggles off became force')
+else pass('toggles off keeps NONE and the stored promotional APK')
+
+const forced = applyAppUpdateClientDecision(
+  { ...crossApk, decision: 'FORCE', version_code: 24 },
+  24,
+)
+if (forced.decision !== 'FORCE' || forced.cancelable !== false || forced.dismissible !== false) {
+  fail(`forced v24 popup ${forced.decision} cancelable=${forced.cancelable}`)
+} else if (forced.apk_url !== crossApk.apk_url || forced.install_mode !== 'cross_app') {
+  fail(`forced v24 delivery ${forced.install_mode} ${forced.apk_url}`)
+} else if (forced.playstore_url !== STORE) fail('forced v24 lost Play fallback')
+else if (Number(forced.version_code) !== 24) fail(`forced v24 catalog ${forced.version_code}`)
+else pass('forced v24 keeps the promotional APK and a non-cancellable popup')
 
 if (failed > 0) {
   console.error(`\n${failed} check(s) failed`)

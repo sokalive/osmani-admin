@@ -1,0 +1,51 @@
+name: Contabo store promotional APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_url:
+        description: Temporary HTTPS URL of the verified Osmani TV.apk
+        required: true
+        type: string
+
+jobs:
+  store:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Skip when CONTABO_SSH_KEY is not configured
+        id: gate
+        env:
+          CONTABO_SSH_KEY: ${{ secrets.CONTABO_SSH_KEY }}
+        run: |
+          if [ -z "${CONTABO_SSH_KEY}" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download the APK on the VPS and store it
+        if: steps.gate.outputs.skip != 'true'
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: 144.91.117.90
+          username: root
+          key: ${{ secrets.CONTABO_SSH_KEY }}
+          command_timeout: 20m
+          envs: SOURCE_URL
+          script: |
+            set -euo pipefail
+            test -n "${SOURCE_URL}"
+            case "${SOURCE_URL}" in
+              https://*) ;;
+              *) echo "source must be https" >&2; exit 1 ;;
+            esac
+            rm -f /tmp/osmani-tv-two.apk
+            curl -fL --retry 3 --retry-delay 2 -o /tmp/osmani-tv-two.apk "${SOURCE_URL}"
+            BYTES=$(stat -c %s /tmp/osmani-tv-two.apk)
+            echo "downloaded_bytes=${BYTES}"
+            test "${BYTES}" -gt 100000000
+            cd /var/www/osmani-admin-api/server
+            node scripts/store-promotional-apk.mjs /tmp/osmani-tv-two.apk
+            rm -f /tmp/osmani-tv-two.apk
+        env:
+          SOURCE_URL: ${{ inputs.source_url }}

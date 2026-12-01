@@ -11,8 +11,9 @@
  * listing, so the update action cannot sideload an Osmani TV One APK.
  *
  * A configured cross-app package (Osmani TV Two) is a separate Android application.
- * Its APK may be stored, but update-check must not tell Osmani TV One to install it
- * in place. When a Play Store URL is set, the client payload opens that listing.
+ * Version 24 and newer can download that APK through the system installer. It is
+ * never an in-place Osmani TV One update. The Play Store URL is only the fallback.
+ * Older One versions are not given that APK.
  */
 
 /** Osmani TV One. In-place APK updates are allowed only for this package. */
@@ -144,6 +145,20 @@ export function isPlayStoreUpdateSource(data) {
   return String(data?.source ?? '').trim().toLowerCase() === 'play'
 }
 
+export const OSMANI_TV_TWO_PLAY_STORE_URL =
+  'https://play.google.com/store/apps/details?id=com.osmanitv.app'
+
+export function isPlayStoreUrl(value) {
+  const url = String(value ?? '').trim().toLowerCase()
+  return url.includes('play.google.com/') || url.startsWith('market://')
+}
+
+function promotionalApkUrl(data) {
+  const url = String(data?.apk_url ?? data?.apkUrl ?? '').trim()
+  if (!url || isPlayStoreUrl(url)) return ''
+  return url
+}
+
 /**
  * Catalog version is kept for normal APK releases. Play Store clients compare
  * installed < latest, so the offered code must sit above the caller or an
@@ -191,10 +206,12 @@ export function applyAppUpdateClientDecision(data, clientVersionInput) {
     })
   }
 
-  // Different package: never an in-place Osmani TV One install. A Play Store URL
-  // stays the client action. Without one, there is no install instruction.
-  if (packageModeFields(out).cross_app_promotion && !isPlayStoreUpdateSource(out)) {
+  // Different package: never an in-place Osmani TV One install.
+  // Version 24+ receives the stored promotional APK. Play Store stays the fallback.
+  // Older clients are not given that APK.
+  if (packageModeFields(out).cross_app_promotion) {
     const storeUrl = String(out.playstore_url ?? out.playstoreUrl ?? '').trim()
+    const apkUrl = promotionalApkUrl(out)
     const decision = String(out.decision ?? 'NONE').toUpperCase()
     const catalog = parseVersionCode(out.version_code ?? out.versionCode)
     const base = {
@@ -202,6 +219,20 @@ export function applyAppUpdateClientDecision(data, clientVersionInput) {
       ...packageModeFields(out),
       auto_download: false,
       autoDownload: false,
+    }
+    if (client >= APP_UPDATE_NEVER_MIN && apkUrl) {
+      const fallbackStore = storeUrl || OSMANI_TV_TWO_PLAY_STORE_URL
+      return enrichAppUpdateClientFields({
+        ...base,
+        source: 'apk',
+        playstore_url: fallbackStore,
+        playstoreUrl: fallbackStore,
+        apk_url: apkUrl,
+        apkUrl: apkUrl,
+        latest_version_code: catalog,
+        latestVersionCode: catalog,
+        update_target_reason: 'cross_app_apk',
+      })
     }
     if ((decision === 'SOFT' || decision === 'FORCE') && storeUrl) {
       const offered = playStoreOfferVersionCode(catalog, client)

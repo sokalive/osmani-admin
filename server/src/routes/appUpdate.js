@@ -752,9 +752,7 @@ appUpdateRouter.post('/settings/app-update/upload-apk', requireAdminPanelAccess,
           })
         }
 
-        const prevSource = normalizeSource(rowsBefore[UPDATE_KEYS.source])
-        const playstoreUrl = text(rowsBefore[UPDATE_KEYS.playstoreUrl])
-        const nextSource = crossApp ? (playstoreUrl ? 'play' : prevSource) : 'apk'
+        const nextSource = 'apk'
         const stableVersion = stableVersionAfterUpload({
           crossApp,
           uploadedVersionCode: meta.versionCode,
