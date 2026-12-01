@@ -53,3 +53,16 @@ jobs:
             pm2 logs osmani-admin-api --lines 200 --nostream 2>/dev/null | grep 'requestTimeout=' | tail -n 5 || true
             echo '=== LIVE UPLOAD TIMEOUTS ==='
             grep -n -A 12 'location = /api/settings/app-update/upload-apk' /etc/nginx/snippets/osmani-node-api.conf || true
+            echo '=== SETTINGS WRITES ==='
+            grep 'app-update' /var/log/nginx/access.log | grep -v 'upload-apk' | tail -n 30 || true
+            echo '=== UPDATE SETTINGS ROWS ==='
+            cd /var/www/osmani-admin-api/server
+            node --input-type=module -e "
+              import { loadContaboPm2Env } from '../deploy/contabo/loadPm2Env.cjs'
+              import pg from 'pg'
+              const env = loadContaboPm2Env('/var/www/osmani-admin-api')
+              const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 1 })
+              const { rows } = await pool.query(\"SELECT key, left(value, 180) AS value, updated_at FROM app_settings WHERE key LIKE 'update_%' ORDER BY key\")
+              for (const row of rows) console.log(row.updated_at.toISOString(), row.key, JSON.stringify(row.value))
+              await pool.end()
+            "
